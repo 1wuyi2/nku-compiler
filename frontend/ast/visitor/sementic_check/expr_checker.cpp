@@ -228,7 +228,7 @@ namespace FE::AST
         }
 
         const bool lhsOk = apply(*this, *node.lhs);
-
+        //短路求值
         bool skipRhsEvaluation = false;
         if ((node.op == Operator::AND || node.op == Operator::OR) && lhsOk && node.lhs->attr.val.isConstexpr &&
             isScalar(node.lhs->attr.val.value.type))
@@ -262,7 +262,7 @@ namespace FE::AST
         if (node.op == Operator::ASSIGN)
         {
             auto* lval = dynamic_cast<LeftValExpr*>(node.lhs);
-            if (!lval || !lval->isLval || !lval->entry)
+            if (!lval || !lval->isLval || !lval->entry)//赋值左侧是有效的 LeftValExpr
             {
                 reportError(node, "left operand of assignment is not a modifiable lvalue");
                 return false;

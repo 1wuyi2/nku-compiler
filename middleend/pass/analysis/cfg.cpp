@@ -4,6 +4,7 @@
 #include <middleend/module/ir_block.h>
 #include <middleend/module/ir_instruction.h>
 #include <middleend/module/ir_operand.h>
+#include <debug.h>
 #include <algorithm>
 
 namespace ME::Analysis
@@ -14,128 +15,71 @@ namespace ME::Analysis
     {
         func = &function;
         id2block.clear();
+        G.clear();
+        invG.clear();
+        G_id.clear();
+        invG_id.clear();
 
         for (auto& [blockId, block] : function.blocks) id2block[blockId] = block;
 
         if (id2block.empty()) return;
 
-        size_t maxBlockId = 0;
-        for (auto& [blockId, block] : id2block) maxBlockId = std::max(maxBlockId, blockId);
-
-        G.clear();
-        invG.clear();
-        G_id.clear();
-        invG_id.clear();
+        const size_t maxBlockId = id2block.rbegin()->first;
 
         G.resize(maxBlockId + 1);
         invG.resize(maxBlockId + 1);
         G_id.resize(maxBlockId + 1);
         invG_id.resize(maxBlockId + 1);
 
-        std::map<size_t, bool> visited;
-        buildFromBlock(0, visited);
-
-        auto blocks_temp = func->blocks;
-        func->blocks.clear();
-
-        for (auto& [blockId, block] : blocks_temp)
-            if (visited[blockId]) func->blocks[blockId] = block;
-
-        id2block.clear();
-        for (auto& [blockId, block] : func->blocks) id2block[blockId] = block;
-
-        for (size_t i = 0; i <= maxBlockId; ++i)
+        for (auto& [blockId, block] : id2block)
         {
-            if (!visited[i]) continue;
+            Instruction* terminator = nullptr;
+            for (Instruction* inst : block->insts)
+            {
+                if (!inst->isTerminator()) continue;
+                terminator = inst;
+                break;
+            }
 
-            auto& edges = G_id[i];
-            edges.erase(
-                std::remove_if(edges.begin(), edges.end(), [&](size_t target_id) { return !visited[target_id]; }),
-                edges.end());
-        }
+            if (!terminator || terminator->opcode == Operator::RET) continue;
 
-        for (size_t i = 0; i <= maxBlockId; ++i)
-        {
-            if (!visited[i]) continue;
+            if (terminator->opcode == Operator::BR_COND)
+            {
+                auto* branch = static_cast<BrCondInst*>(terminator);
+                if (!branch->trueTar || !branch->falseTar || branch->trueTar->getType() != OperandType::LABEL ||
+                    branch->falseTar->getType() != OperandType::LABEL)
+                    ERROR("Conditional branch in block %zu has a non-label target", blockId);
 
-            auto& edges = invG_id[i];
-            edges.erase(
-                std::remove_if(edges.begin(), edges.end(), [&](size_t source_id) { return !visited[source_id]; }),
-                edges.end());
+                addEdge(blockId, static_cast<LabelOperand*>(branch->trueTar)->lnum);
+                addEdge(blockId, static_cast<LabelOperand*>(branch->falseTar)->lnum);
+            }
+            else if (terminator->opcode == Operator::BR_UNCOND)
+            {
+                auto* branch = static_cast<BrUncondInst*>(terminator);
+                if (!branch->target || branch->target->getType() != OperandType::LABEL)
+                    ERROR("Unconditional branch in block %zu has a non-label target", blockId);
+
+                addEdge(blockId, static_cast<LabelOperand*>(branch->target)->lnum);
+            }
+            else
+                ERROR("Unsupported terminator opcode in block %zu", blockId);
         }
     }
 
-    void CFG::buildFromBlock(size_t blockId, std::map<size_t, bool>& visited)
+    void CFG::addEdge(size_t sourceId, size_t targetId)
     {
-        if (visited[blockId] || id2block.find(blockId) == id2block.end()) return;
+        auto sourceIt = id2block.find(sourceId);
+        auto targetIt = id2block.find(targetId);
+        if (sourceIt == id2block.end()) ERROR("CFG edge has missing source block %zu", sourceId);
+        if (targetIt == id2block.end()) ERROR("Block %zu branches to missing target block %zu", sourceId, targetId);
 
-        visited[blockId]        = true;
-        ME::Block* currentBlock = id2block[blockId];
+        auto& successors = G_id[sourceId];
+        if (std::find(successors.begin(), successors.end(), targetId) != successors.end()) return;
 
-        Instruction* terminator = nullptr;
-        for (auto inst : currentBlock->insts)
-        {
-            if (!inst->isTerminator()) continue;
-
-            terminator = inst;
-            break;
-        }
-
-        if (!terminator) return;
-
-        if (terminator->opcode == Operator::BR_COND)
-        {
-            BrCondInst* brInst = static_cast<BrCondInst*>(terminator);
-
-            if (brInst->trueTar->getType() == OperandType::LABEL && brInst->falseTar->getType() == OperandType::LABEL)
-            {
-                LabelOperand* trueLabel  = static_cast<LabelOperand*>(brInst->trueTar);
-                LabelOperand* falseLabel = static_cast<LabelOperand*>(brInst->falseTar);
-
-                size_t trueLabelId  = trueLabel->lnum;
-                size_t falseLabelId = falseLabel->lnum;
-
-                if (id2block.find(trueLabelId) != id2block.end())
-                {
-                    G[blockId].push_back(id2block[trueLabelId]);
-                    G_id[blockId].push_back(trueLabelId);
-                    invG[trueLabelId].push_back(currentBlock);
-                    invG_id[trueLabelId].push_back(blockId);
-
-                    buildFromBlock(trueLabelId, visited);
-                }
-
-                if (id2block.find(falseLabelId) != id2block.end())
-                {
-                    G[blockId].push_back(id2block[falseLabelId]);
-                    G_id[blockId].push_back(falseLabelId);
-                    invG[falseLabelId].push_back(currentBlock);
-                    invG_id[falseLabelId].push_back(blockId);
-
-                    buildFromBlock(falseLabelId, visited);
-                }
-            }
-        }
-        else if (terminator->opcode == Operator::BR_UNCOND)
-        {
-            BrUncondInst* brInst = static_cast<BrUncondInst*>(terminator);
-
-            if (brInst->target->getType() == OperandType::LABEL)
-            {
-                LabelOperand* targetLabel   = static_cast<LabelOperand*>(brInst->target);
-                size_t        targetLabelId = targetLabel->lnum;
-
-                if (id2block.find(targetLabelId) != id2block.end())
-                {
-                    G[blockId].push_back(id2block[targetLabelId]);
-                    G_id[blockId].push_back(targetLabelId);
-                    invG[targetLabelId].push_back(currentBlock);
-                    invG_id[targetLabelId].push_back(blockId);
-
-                    buildFromBlock(targetLabelId, visited);
-                }
-            }
-        }
+        successors.push_back(targetId);
+        G[sourceId].push_back(targetIt->second);
+        invG_id[targetId].push_back(sourceId);
+        invG[targetId].push_back(sourceIt->second);
     }
 
     template <>

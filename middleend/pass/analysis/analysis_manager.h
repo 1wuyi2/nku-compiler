@@ -63,6 +63,7 @@ namespace ME
             template <typename Target>
             void cache(Function& func, Target* analysis)
             {
+                registerDeleter<Target>();
                 analysisCache[&func][Target::TID] = analysis;
             }
 

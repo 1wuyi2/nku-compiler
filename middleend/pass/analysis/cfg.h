@@ -40,7 +40,9 @@ namespace ME::Analysis
         ~CFG() = default;
 
         void build(ME::Function& function);
-        void buildFromBlock(size_t blockId, std::map<size_t, bool>& visited);
+
+      private:
+        void addEdge(size_t sourceId, size_t targetId);
     };
 
     template <>

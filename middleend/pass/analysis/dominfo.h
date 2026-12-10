@@ -23,6 +23,8 @@ namespace ME::Analysis
         const std::vector<std::vector<int>>& getDomTree() const { return domAnalyzer->dom_tree; }
         const std::vector<std::set<int>>&    getDomFrontier() const { return domAnalyzer->dom_frontier; }
         const std::vector<int>&              getImmDom() const { return domAnalyzer->imm_dom; }
+        bool                                 isReachable(size_t blockId) const;
+        bool                                 dominates(size_t dominator, size_t blockId) const;
     };
 
     template <>

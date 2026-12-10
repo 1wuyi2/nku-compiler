@@ -9,6 +9,7 @@ namespace ME
         for (auto& [k, v] : RegOperandMap) delete v;
         for (auto& [k, v] : LabelOperandMap) delete v;
         for (auto& [k, v] : GlobalOperandMap) delete v;
+        delete UndefOperandInstance;
     }
 
     RegOperand* OperandFactory::getRegOperand(size_t id)
@@ -71,6 +72,12 @@ namespace ME
         return it->second;
     }
 
+    UndefOperand* OperandFactory::getUndefOperand()
+    {
+        if (!UndefOperandInstance) UndefOperandInstance = new UndefOperand();
+        return UndefOperandInstance;
+    }
+
     OperandFactory& ofInstance = OperandFactory::getInstance();
 }  // namespace ME
 
@@ -79,6 +86,7 @@ ME::ImmeI32Operand* getImmeI32Operand(int value) { return ME::ofInstance.getImme
 ME::ImmeF32Operand* getImmeF32Operand(float value) { return ME::ofInstance.getImmeF32Operand(value); }
 ME::GlobalOperand*  getGlobalOperand(const std::string& name) { return ME::ofInstance.getGlobalOperand(name); }
 ME::LabelOperand*   getLabelOperand(size_t num) { return ME::ofInstance.getLabelOperand(num); }
+ME::UndefOperand*   getUndefOperand() { return ME::ofInstance.getUndefOperand(); }
 
 std::ostream& operator<<(std::ostream& os, const ME::Operand* op)
 {

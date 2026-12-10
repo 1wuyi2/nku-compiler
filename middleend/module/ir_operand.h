@@ -112,6 +112,19 @@ namespace ME
         virtual size_t      getRegNum() const override { ERROR("LabelOperand does not have a register"); }
     };
 
+    class UndefOperand : public Operand
+    {
+        friend class OperandFactory;
+
+      private:
+        UndefOperand() : Operand(OperandType::UNDEF) {}
+        virtual ~UndefOperand() = default;
+
+      public:
+        virtual std::string toString() const override { return "undef"; }
+        virtual size_t      getRegNum() const override { ERROR("UndefOperand does not have a register"); }
+    };
+
     class OperandFactory
     {
       private:
@@ -120,6 +133,7 @@ namespace ME
         std::map<size_t, RegOperand*>         RegOperandMap;
         std::map<size_t, LabelOperand*>       LabelOperandMap;
         std::map<std::string, GlobalOperand*> GlobalOperandMap;
+        UndefOperand*                         UndefOperandInstance = nullptr;
 
         OperandFactory() = default;
         ~OperandFactory();
@@ -130,6 +144,7 @@ namespace ME
         ImmeF32Operand* getImmeF32Operand(float value);
         GlobalOperand*  getGlobalOperand(const std::string& name);
         LabelOperand*   getLabelOperand(size_t num);
+        UndefOperand*   getUndefOperand();
 
         static OperandFactory& getInstance()
         {
@@ -144,6 +159,7 @@ ME::ImmeI32Operand* getImmeI32Operand(int value);
 ME::ImmeF32Operand* getImmeF32Operand(float value);
 ME::GlobalOperand*  getGlobalOperand(const std::string& name);
 ME::LabelOperand*   getLabelOperand(size_t num);
+ME::UndefOperand*   getUndefOperand();
 
 std::ostream& operator<<(std::ostream& os, const ME::Operand* op);
 

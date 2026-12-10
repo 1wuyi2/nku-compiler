@@ -1,8 +1,12 @@
 #include <middleend/pass/simple_mem2reg.h>
 #include <middleend/pass/analysis/analysis_manager.h>
+#include <middleend/pass/analysis/cfg.h>
+#include <middleend/pass/analysis/dominfo.h>
 #include <middleend/module/ir_instruction.h>
 #include <debug.h>
+#include <functional>
 #include <map>
+#include <queue>
 #include <set>
 #include <utility>
 #include <vector>
@@ -16,7 +20,10 @@ namespace ME
             AllocaInst*                                alloca = nullptr;
             std::vector<std::pair<Block*, LoadInst*>>  loads;
             std::vector<std::pair<Block*, StoreInst*>> stores;
-            std::map<size_t, Operand*>                 replacements;
+            std::set<size_t>                           defBlocks;
+            std::set<size_t>                           upwardUseBlocks;
+            std::set<size_t>                           liveInBlocks;
+            std::map<size_t, PhiInst*>                 insertedPhis;
             Block*                                     accessBlock    = nullptr;
             bool                                       escaped        = false;
             bool                                       multipleBlocks = false;
@@ -32,6 +39,8 @@ namespace ME
 
         using CandidateMap   = std::map<size_t, Candidate>;
         using ReplacementMap = std::map<size_t, Operand*>;
+        using InstructionSet = std::set<Instruction*>;
+        using PhiByBlock     = std::map<size_t, std::vector<std::pair<size_t, PhiInst*>>>;
 
         Candidate* findCandidate(Operand* operand, CandidateMap& candidates)
         {
@@ -100,7 +109,7 @@ namespace ME
                 }
             }
             else
-                ERROR("SimpleMem2Reg encountered an unsupported instruction");
+                ERROR("Mem2Reg encountered an unsupported instruction");
         }
 
         Operand* resolveReplacement(Operand* operand, const ReplacementMap& replacements)
@@ -111,7 +120,7 @@ namespace ME
                 const size_t reg = operand->getRegNum();
                 auto         it  = replacements.find(reg);
                 if (it == replacements.end()) break;
-                if (!visited.insert(reg).second) ERROR("Cyclic simple mem2reg replacement for register %zu", reg);
+                if (!visited.insert(reg).second) ERROR("Cyclic mem2reg replacement for register %zu", reg);
                 operand = it->second;
             }
             return operand;
@@ -184,48 +193,72 @@ namespace ME
                 }
             }
             else
-                ERROR("SimpleMem2Reg encountered an unsupported instruction");
+                ERROR("Mem2Reg encountered an unsupported instruction");
+        }
+
+        void markCandidateInstructions(const Candidate& candidate, InstructionSet& instructionsToDelete)
+        {
+            instructionsToDelete.insert(candidate.alloca);
+            for (const auto& [block, load] : candidate.loads)
+            {
+                (void)block;
+                instructionsToDelete.insert(load);
+            }
+            for (const auto& [block, store] : candidate.stores)
+            {
+                (void)block;
+                instructionsToDelete.insert(store);
+            }
         }
     }  // namespace
 
-    void SimpleMem2RegPass::runOnFunction(Function& function)
+    void Mem2RegPass::runOnFunction(Function& function)
     {
+        if (function.blocks.empty()) return;
+
+        // 仅入口块中的固定标量 Alloca 具有覆盖整个函数的生命周期。
+        Block*       entry   = function.blocks.begin()->second;
+        const size_t entryId = function.blocks.begin()->first;
         CandidateMap candidates;
-        for (auto& [blockId, block] : function.blocks)
+        for (Instruction* inst : entry->insts)
         {
-            (void)blockId;
-            for (Instruction* inst : block->insts)
-            {
-                auto* alloca = dynamic_cast<AllocaInst*>(inst);
-                if (!alloca || !alloca->dims.empty() || alloca->dynamicCount ||
-                    (alloca->dt != DataType::I32 && alloca->dt != DataType::F32) || !alloca->res ||
-                    alloca->res->getType() != OperandType::REG)
-                    continue;
-                candidates[alloca->res->getRegNum()].alloca = alloca;
-            }
+            auto* alloca = dynamic_cast<AllocaInst*>(inst);
+            if (!alloca || !alloca->dims.empty() || alloca->dynamicCount ||
+                (alloca->dt != DataType::I32 && alloca->dt != DataType::F32) || !alloca->res ||
+                alloca->res->getType() != OperandType::REG)
+                continue;
+            candidates[alloca->res->getRegNum()].alloca = alloca;
         }
         if (candidates.empty()) return;
 
+        // 一次扫描同时完成地址逃逸、定义块和 upward-exposed use 收集。
         for (auto& [blockId, block] : function.blocks)
         {
-            (void)blockId;
+            std::set<size_t> storedInBlock;
             for (Instruction* inst : block->insts)
             {
                 if (auto* load = dynamic_cast<LoadInst*>(inst))
                 {
                     Candidate* candidate = findCandidate(load->ptr, candidates);
                     if (!candidate) continue;
+                    const size_t reg = load->ptr->getRegNum();
                     candidate->recordAccess(block);
                     candidate->loads.emplace_back(block, load);
-                    if (load->dt != candidate->alloca->dt) candidate->escaped = true;
+                    if (!storedInBlock.count(reg)) candidate->upwardUseBlocks.insert(blockId);
+                    if (load->dt != candidate->alloca->dt || !load->res ||
+                        load->res->getType() != OperandType::REG)
+                        candidate->escaped = true;
                 }
                 else if (auto* store = dynamic_cast<StoreInst*>(inst))
                 {
                     Candidate* candidate = findCandidate(store->ptr, candidates);
                     if (candidate)
                     {
+                        const size_t reg = store->ptr->getRegNum();
                         candidate->recordAccess(block);
                         candidate->stores.emplace_back(block, store);
+                        candidate->defBlocks.insert(blockId);
+                        storedInBlock.insert(reg);
                         if (store->dt != candidate->alloca->dt) candidate->escaped = true;
                     }
                     markEscaped(store->val, candidates);
@@ -235,18 +268,34 @@ namespace ME
             }
         }
 
-        std::set<size_t> noUseCandidates;
-        std::set<size_t> promotableCandidates;
-        for (auto& [reg, candidate] : candidates)
+        std::set<size_t> deadCandidates;
+        std::set<size_t> simpleCandidates;
+        std::set<size_t> fullCandidates;
+        for (const auto& [reg, candidate] : candidates)
         {
             if (candidate.escaped) continue;
             if (candidate.loads.empty())
-                noUseCandidates.insert(reg);
-            else if (!candidate.multipleBlocks)
-                promotableCandidates.insert(reg);
+                deadCandidates.insert(reg);
+            else if (!candidate.multipleBlocks && candidate.upwardUseBlocks.empty())
+                simpleCandidates.insert(reg);
+            else
+                fullCandidates.insert(reg);
         }
 
-        std::set<size_t> uninitializedCandidates;
+        ReplacementMap replacements;
+        InstructionSet instructionsToDelete;
+        for (size_t reg : deadCandidates)
+        {
+            const Candidate& candidate = candidates.at(reg);
+            instructionsToDelete.insert(candidate.alloca);
+            for (const auto& [block, store] : candidate.stores)
+            {
+                (void)block;
+                instructionsToDelete.insert(store);
+            }
+        }
+
+        // 同块已初始化变量走快速路径，不构建 CFG 或 DomInfo。
         for (auto& [blockId, block] : function.blocks)
         {
             (void)blockId;
@@ -255,58 +304,198 @@ namespace ME
             {
                 if (auto* store = dynamic_cast<StoreInst*>(inst))
                 {
-                    if (!store->ptr || store->ptr->getType() != OperandType::REG) continue;
-                    const size_t ptrReg = store->ptr->getRegNum();
-                    if (promotableCandidates.count(ptrReg)) currentValues[ptrReg] = store->val;
+                    Candidate* candidate = findCandidate(store->ptr, candidates);
+                    if (!candidate) continue;
+                    const size_t reg = store->ptr->getRegNum();
+                    if (simpleCandidates.count(reg)) currentValues[reg] = store->val;
                 }
                 else if (auto* load = dynamic_cast<LoadInst*>(inst))
                 {
-                    if (!load->ptr || load->ptr->getType() != OperandType::REG) continue;
-                    const size_t ptrReg = load->ptr->getRegNum();
-                    if (!promotableCandidates.count(ptrReg)) continue;
-
-                    auto current = currentValues.find(ptrReg);
-                    if (current == currentValues.end() || !load->res || load->res->getType() != OperandType::REG)
-                    {
-                        uninitializedCandidates.insert(ptrReg);
-                        continue;
-                    }
-                    candidates[ptrReg].replacements[load->res->getRegNum()] = current->second;
+                    Candidate* candidate = findCandidate(load->ptr, candidates);
+                    if (!candidate) continue;
+                    const size_t reg = load->ptr->getRegNum();
+                    if (!simpleCandidates.count(reg)) continue;
+                    auto current = currentValues.find(reg);
+                    if (current == currentValues.end())
+                        ERROR("Simple mem2reg candidate %zu unexpectedly has an uninitialized load", reg);
+                    replacements[load->res->getRegNum()] = current->second;
                 }
             }
         }
-        for (size_t reg : uninitializedCandidates) promotableCandidates.erase(reg);
+        for (size_t reg : simpleCandidates) markCandidateInstructions(candidates.at(reg), instructionsToDelete);
 
-        ReplacementMap         replacements;
-        std::set<Instruction*> instructionsToDelete;
-        for (size_t reg : noUseCandidates)
+        Analysis::CFG*     cfg = nullptr;
+        Analysis::DomInfo* dom = nullptr;
+        if (!fullCandidates.empty())
         {
-            Candidate& candidate = candidates[reg];
-            instructionsToDelete.insert(candidate.alloca);
-            for (auto& [block, store] : candidate.stores)
+            cfg = Analysis::AM.get<Analysis::CFG>(function);
+            dom = Analysis::AM.get<Analysis::DomInfo>(function);
+
+            // 前置 Pass 正常会删除不可达块；独立运行时对含不可达访问的变量保守放弃提升。
+            std::set<size_t> unreachableCandidates;
+            for (size_t reg : fullCandidates)
             {
-                (void)block;
-                instructionsToDelete.insert(store);
+                const Candidate& candidate = candidates.at(reg);
+                for (const auto& [block, load] : candidate.loads)
+                {
+                    (void)load;
+                    if (!dom->isReachable(block->blockId)) unreachableCandidates.insert(reg);
+                }
+                for (const auto& [block, store] : candidate.stores)
+                {
+                    (void)store;
+                    if (!dom->isReachable(block->blockId)) unreachableCandidates.insert(reg);
+                }
+            }
+            for (size_t reg : unreachableCandidates) fullCandidates.erase(reg);
+        }
+
+        PhiByBlock phisByBlock;
+        if (!fullCandidates.empty())
+        {
+            const auto& domFrontier = dom->getDomFrontier();
+            for (size_t reg : fullCandidates)
+            {
+                Candidate& candidate = candidates.at(reg);
+
+                // 种子即使也是定义块也必须传播，覆盖块内先 Load、后 Store 的循环情形。
+                std::queue<size_t> liveWork;
+                for (size_t blockId : candidate.upwardUseBlocks)
+                    if (candidate.liveInBlocks.insert(blockId).second) liveWork.push(blockId);
+                while (!liveWork.empty())
+                {
+                    const size_t blockId = liveWork.front();
+                    liveWork.pop();
+                    if (blockId >= cfg->invG_id.size())
+                        ERROR("Mem2Reg live-in block %zu is outside the CFG", blockId);
+                    for (size_t predecessor : cfg->invG_id[blockId])
+                    {
+                        if (candidate.defBlocks.count(predecessor)) continue;
+                        if (candidate.liveInBlocks.insert(predecessor).second) liveWork.push(predecessor);
+                    }
+                }
+
+                std::queue<size_t> idfWork;
+                std::set<size_t>   queued(candidate.defBlocks.begin(), candidate.defBlocks.end());
+                for (size_t blockId : candidate.defBlocks) idfWork.push(blockId);
+                while (!idfWork.empty())
+                {
+                    const size_t blockId = idfWork.front();
+                    idfWork.pop();
+                    if (blockId >= domFrontier.size())
+                        ERROR("Mem2Reg definition block %zu is outside the dominance frontier", blockId);
+                    for (int frontierIdInt : domFrontier[blockId])
+                    {
+                        if (frontierIdInt < 0) ERROR("Mem2Reg encountered a negative dominance-frontier ID");
+                        const size_t frontierId = static_cast<size_t>(frontierIdInt);
+                        if (!candidate.liveInBlocks.count(frontierId) || candidate.insertedPhis.count(frontierId))
+                            continue;
+                        Block* frontierBlock = function.getBlock(frontierId);
+                        if (!frontierBlock) ERROR("Mem2Reg Phi target block %zu does not exist", frontierId);
+
+                        auto* phi = new PhiInst(candidate.alloca->dt, getRegOperand(function.getNewRegId()));
+                        frontierBlock->insertFront(phi);
+                        candidate.insertedPhis[frontierId] = phi;
+                        phisByBlock[frontierId].emplace_back(reg, phi);
+                        if (!candidate.defBlocks.count(frontierId) && queued.insert(frontierId).second)
+                            idfWork.push(frontierId);
+                    }
+                }
+            }
+
+            std::map<size_t, std::vector<Operand*>> valueStacks;
+            for (size_t reg : fullCandidates) valueStacks[reg].push_back(getUndefOperand());
+
+            const auto& domTree = dom->getDomTree();
+            std::function<void(size_t)> renameBlock = [&](size_t blockId) {
+                Block* block = function.getBlock(blockId);
+                if (!block) ERROR("Mem2Reg dominator-tree block %zu does not exist", blockId);
+
+                std::map<size_t, size_t> pushCounts;
+                auto phiIt = phisByBlock.find(blockId);
+                if (phiIt != phisByBlock.end())
+                    for (const auto& [reg, phi] : phiIt->second)
+                    {
+                        valueStacks[reg].push_back(phi->res);
+                        ++pushCounts[reg];
+                    }
+
+                for (Instruction* inst : block->insts)
+                {
+                    if (auto* store = dynamic_cast<StoreInst*>(inst))
+                    {
+                        Candidate* candidate = findCandidate(store->ptr, candidates);
+                        if (!candidate) continue;
+                        const size_t reg = store->ptr->getRegNum();
+                        if (!fullCandidates.count(reg)) continue;
+                        valueStacks[reg].push_back(store->val);
+                        ++pushCounts[reg];
+                    }
+                    else if (auto* load = dynamic_cast<LoadInst*>(inst))
+                    {
+                        Candidate* candidate = findCandidate(load->ptr, candidates);
+                        if (!candidate) continue;
+                        const size_t reg = load->ptr->getRegNum();
+                        if (!fullCandidates.count(reg)) continue;
+                        if (valueStacks[reg].empty()) ERROR("Mem2Reg value stack for %zu is empty", reg);
+                        replacements[load->res->getRegNum()] = valueStacks[reg].back();
+                    }
+                }
+
+                if (blockId >= cfg->G_id.size()) ERROR("Mem2Reg block %zu is outside the CFG", blockId);
+                for (size_t successor : cfg->G_id[blockId])
+                {
+                    auto successorPhis = phisByBlock.find(successor);
+                    if (successorPhis == phisByBlock.end()) continue;
+                    for (const auto& [reg, phi] : successorPhis->second)
+                    {
+                        if (valueStacks[reg].empty()) ERROR("Mem2Reg value stack for %zu is empty", reg);
+                        phi->addIncoming(valueStacks[reg].back(), getLabelOperand(blockId));
+                    }
+                }
+
+                if (blockId >= domTree.size()) ERROR("Mem2Reg block %zu is outside the dominator tree", blockId);
+                for (int childInt : domTree[blockId])
+                {
+                    if (childInt < 0) ERROR("Mem2Reg encountered a negative dominator-tree block ID");
+                    renameBlock(static_cast<size_t>(childInt));
+                }
+
+                for (const auto& [reg, count] : pushCounts)
+                {
+                    if (valueStacks[reg].size() < count + 1)
+                        ERROR("Mem2Reg value stack underflow for %zu", reg);
+                    for (size_t i = 0; i < count; ++i) valueStacks[reg].pop_back();
+                }
+            };
+            renameBlock(entryId);
+
+            // 新增 Phi 的 incoming 必须与真实 CFG 前驱完全一致，不引入虚拟入口。
+            for (size_t reg : fullCandidates)
+            {
+                Candidate& candidate = candidates.at(reg);
+                for (const auto& [blockId, phi] : candidate.insertedPhis)
+                {
+                    if (blockId >= cfg->invG_id.size()) ERROR("Mem2Reg Phi block %zu is outside the CFG", blockId);
+                    std::set<size_t> actualPredecessors(cfg->invG_id[blockId].begin(), cfg->invG_id[blockId].end());
+                    std::set<size_t> phiPredecessors;
+                    for (const auto& [label, value] : phi->incomingVals)
+                    {
+                        (void)value;
+                        if (!label || label->getType() != OperandType::LABEL)
+                            ERROR("Mem2Reg Phi in block %zu has a non-label incoming", blockId);
+                        phiPredecessors.insert(static_cast<LabelOperand*>(label)->lnum);
+                    }
+                    if (actualPredecessors != phiPredecessors)
+                        ERROR("Mem2Reg Phi for alloca %zu in block %zu does not match CFG predecessors", reg, blockId);
+                }
+                markCandidateInstructions(candidate, instructionsToDelete);
             }
         }
-        for (size_t reg : promotableCandidates)
-        {
-            Candidate& candidate = candidates[reg];
-            instructionsToDelete.insert(candidate.alloca);
-            for (auto& [loadReg, value] : candidate.replacements) replacements[loadReg] = value;
-            for (auto& [block, load] : candidate.loads)
-            {
-                (void)block;
-                instructionsToDelete.insert(load);
-            }
-            for (auto& [block, store] : candidate.stores)
-            {
-                (void)block;
-                instructionsToDelete.insert(store);
-            }
-        }
+
         if (instructionsToDelete.empty()) return;
 
+        // 所有变量统一做一次多级替换，覆盖原有 Phi、新增 Phi 与跨变量替换链。
         for (auto& [blockId, block] : function.blocks)
         {
             (void)blockId;

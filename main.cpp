@@ -335,8 +335,8 @@ int main(int argc, char** argv)
             ME::EliminateUnreachablePass eliminateUnreachablePass;
             eliminateUnreachablePass.runOnModule(m);
 
-            ME::SimpleMem2RegPass simpleMem2RegPass;
-            simpleMem2RegPass.runOnModule(m);
+            ME::Mem2RegPass mem2RegPass;
+            mem2RegPass.runOnModule(m);
 
             // 下面这个 pass 可以作为参考，主要是示范如何通过cache获取分析pass的结果
             ME::UnifyReturnPass unifyReturnPass;

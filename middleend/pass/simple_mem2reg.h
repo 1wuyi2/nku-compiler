@@ -6,14 +6,16 @@
 
 namespace ME
 {
-    class SimpleMem2RegPass : public FunctionPass
+    class Mem2RegPass : public FunctionPass
     {
       public:
-        SimpleMem2RegPass()  = default;
-        ~SimpleMem2RegPass() = default;
+        Mem2RegPass()  = default;
+        ~Mem2RegPass() = default;
 
         void runOnFunction(Function& function) override;
     };
+
+    using SimpleMem2RegPass = Mem2RegPass;
 }  // namespace ME
 
 #endif  // __MIDDLEEND_PASS_SIMPLE_MEM2REG_H__

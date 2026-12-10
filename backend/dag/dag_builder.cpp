@@ -101,6 +101,13 @@ namespace BE
                     TODO("实现 LABEL 到 LABEL 节点的映射（用于分支目标）");
                     return SDValue();
                 }
+                case ME::OperandType::UNDEF:
+                {
+                    // IR 中保留 undef 语义；后端若必须物化该值，可合法地任选一个同类型值。
+                    ASSERT(dtype != nullptr && "dtype required for UNDEF operands");
+                    if (dtype == BE::F32) return dag.getConstantF32(0.0F, dtype);
+                    return dag.getConstantI64(0, dtype);
+                }
                 default: ERROR("Unsupported IR operand in DAGBuilder"); return SDValue();
             }
         }
@@ -162,6 +169,8 @@ namespace BE
                 auto v = getValue(inst.res, dag, mapType(inst.rt));
                 ops.push_back(v);
             }
+            else if (inst.res->getType() == ME::OperandType::UNDEF)
+                ops.push_back(getValue(inst.res, dag, mapType(inst.rt)));
             else
                 ERROR("Unsupported return operand type in DAGBuilder");
 

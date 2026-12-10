@@ -22,7 +22,8 @@
     X(IMMEF32, 3)       \
     X(GLOBAL, 4)        \
     X(LABEL, 5)         \
-    X(IMMEI64, 6)
+    X(IMMEI64, 6)       \
+    X(UNDEF, 7)
 
 #define IR_OPCODE                       \
     X(OTHER, other, 0)                  \

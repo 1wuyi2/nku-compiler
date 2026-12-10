@@ -2,6 +2,7 @@
 #include <middleend/pass/analysis/analysis_manager.h>
 #include <middleend/pass/analysis/cfg.h>
 #include <middleend/pass/analysis/dominfo.h>
+#include <middleend/pass/ir_utils.h>
 #include <middleend/module/ir_instruction.h>
 #include <debug.h>
 #include <functional>
@@ -38,8 +39,8 @@ namespace ME
         };
 
         using CandidateMap   = std::map<size_t, Candidate>;
-        using ReplacementMap = std::map<size_t, Operand*>;
-        using InstructionSet = std::set<Instruction*>;
+        using ReplacementMap = IRUtils::ReplacementMap;
+        using InstructionSet = IRUtils::InstructionSet;
         using PhiByBlock     = std::map<size_t, std::vector<std::pair<size_t, PhiInst*>>>;
 
         Candidate* findCandidate(Operand* operand, CandidateMap& candidates)
@@ -56,144 +57,7 @@ namespace ME
 
         void markOtherSourceUses(Instruction* inst, CandidateMap& candidates)
         {
-            if (auto* arithmetic = dynamic_cast<ArithmeticInst*>(inst))
-            {
-                markEscaped(arithmetic->lhs, candidates);
-                markEscaped(arithmetic->rhs, candidates);
-            }
-            else if (auto* compare = dynamic_cast<IcmpInst*>(inst))
-            {
-                markEscaped(compare->lhs, candidates);
-                markEscaped(compare->rhs, candidates);
-            }
-            else if (auto* compare = dynamic_cast<FcmpInst*>(inst))
-            {
-                markEscaped(compare->lhs, candidates);
-                markEscaped(compare->rhs, candidates);
-            }
-            else if (auto* alloca = dynamic_cast<AllocaInst*>(inst))
-                markEscaped(alloca->dynamicCount, candidates);
-            else if (auto* branch = dynamic_cast<BrCondInst*>(inst))
-                markEscaped(branch->cond, candidates);
-            else if (dynamic_cast<BrUncondInst*>(inst)) {}
-            else if (auto* global = dynamic_cast<GlbVarDeclInst*>(inst))
-                markEscaped(global->init, candidates);
-            else if (auto* call = dynamic_cast<CallInst*>(inst))
-            {
-                for (auto& [type, argument] : call->args)
-                {
-                    (void)type;
-                    markEscaped(argument, candidates);
-                }
-            }
-            else if (dynamic_cast<FuncDeclInst*>(inst) || dynamic_cast<FuncDefInst*>(inst)) {}
-            else if (auto* ret = dynamic_cast<RetInst*>(inst))
-                markEscaped(ret->res, candidates);
-            else if (auto* gep = dynamic_cast<GEPInst*>(inst))
-            {
-                markEscaped(gep->basePtr, candidates);
-                for (Operand* index : gep->idxs) markEscaped(index, candidates);
-            }
-            else if (auto* convert = dynamic_cast<FP2SIInst*>(inst))
-                markEscaped(convert->src, candidates);
-            else if (auto* convert = dynamic_cast<SI2FPInst*>(inst))
-                markEscaped(convert->src, candidates);
-            else if (auto* convert = dynamic_cast<ZextInst*>(inst))
-                markEscaped(convert->src, candidates);
-            else if (auto* phi = dynamic_cast<PhiInst*>(inst))
-            {
-                for (const auto& [label, value] : phi->incomingVals)
-                {
-                    (void)label;
-                    markEscaped(value, candidates);
-                }
-            }
-            else
-                ERROR("Mem2Reg encountered an unsupported instruction");
-        }
-
-        Operand* resolveReplacement(Operand* operand, const ReplacementMap& replacements)
-        {
-            std::set<size_t> visited;
-            while (operand && operand->getType() == OperandType::REG)
-            {
-                const size_t reg = operand->getRegNum();
-                auto         it  = replacements.find(reg);
-                if (it == replacements.end()) break;
-                if (!visited.insert(reg).second) ERROR("Cyclic mem2reg replacement for register %zu", reg);
-                operand = it->second;
-            }
-            return operand;
-        }
-
-        void replaceOperand(Operand*& operand, const ReplacementMap& replacements)
-        {
-            operand = resolveReplacement(operand, replacements);
-        }
-
-        void replaceSourceOperands(Instruction* inst, const ReplacementMap& replacements)
-        {
-            if (auto* load = dynamic_cast<LoadInst*>(inst))
-                replaceOperand(load->ptr, replacements);
-            else if (auto* store = dynamic_cast<StoreInst*>(inst))
-            {
-                replaceOperand(store->ptr, replacements);
-                replaceOperand(store->val, replacements);
-            }
-            else if (auto* arithmetic = dynamic_cast<ArithmeticInst*>(inst))
-            {
-                replaceOperand(arithmetic->lhs, replacements);
-                replaceOperand(arithmetic->rhs, replacements);
-            }
-            else if (auto* compare = dynamic_cast<IcmpInst*>(inst))
-            {
-                replaceOperand(compare->lhs, replacements);
-                replaceOperand(compare->rhs, replacements);
-            }
-            else if (auto* compare = dynamic_cast<FcmpInst*>(inst))
-            {
-                replaceOperand(compare->lhs, replacements);
-                replaceOperand(compare->rhs, replacements);
-            }
-            else if (auto* alloca = dynamic_cast<AllocaInst*>(inst))
-                replaceOperand(alloca->dynamicCount, replacements);
-            else if (auto* branch = dynamic_cast<BrCondInst*>(inst))
-                replaceOperand(branch->cond, replacements);
-            else if (dynamic_cast<BrUncondInst*>(inst)) {}
-            else if (auto* global = dynamic_cast<GlbVarDeclInst*>(inst))
-                replaceOperand(global->init, replacements);
-            else if (auto* call = dynamic_cast<CallInst*>(inst))
-            {
-                for (auto& [type, argument] : call->args)
-                {
-                    (void)type;
-                    replaceOperand(argument, replacements);
-                }
-            }
-            else if (dynamic_cast<FuncDeclInst*>(inst) || dynamic_cast<FuncDefInst*>(inst)) {}
-            else if (auto* ret = dynamic_cast<RetInst*>(inst))
-                replaceOperand(ret->res, replacements);
-            else if (auto* gep = dynamic_cast<GEPInst*>(inst))
-            {
-                replaceOperand(gep->basePtr, replacements);
-                for (Operand*& index : gep->idxs) replaceOperand(index, replacements);
-            }
-            else if (auto* convert = dynamic_cast<FP2SIInst*>(inst))
-                replaceOperand(convert->src, replacements);
-            else if (auto* convert = dynamic_cast<SI2FPInst*>(inst))
-                replaceOperand(convert->src, replacements);
-            else if (auto* convert = dynamic_cast<ZextInst*>(inst))
-                replaceOperand(convert->src, replacements);
-            else if (auto* phi = dynamic_cast<PhiInst*>(inst))
-            {
-                for (auto& [label, value] : phi->incomingVals)
-                {
-                    (void)label;
-                    replaceOperand(value, replacements);
-                }
-            }
-            else
-                ERROR("Mem2Reg encountered an unsupported instruction");
+            IRUtils::forEachSourceOperand(*inst, [&](Operand*& operand) { markEscaped(operand, candidates); });
         }
 
         void markCandidateInstructions(const Candidate& candidate, InstructionSet& instructionsToDelete)
@@ -496,23 +360,8 @@ namespace ME
         if (instructionsToDelete.empty()) return;
 
         // 所有变量统一做一次多级替换，覆盖原有 Phi、新增 Phi 与跨变量替换链。
-        for (auto& [blockId, block] : function.blocks)
-        {
-            (void)blockId;
-            for (Instruction* inst : block->insts)
-                if (!instructionsToDelete.count(inst)) replaceSourceOperands(inst, replacements);
-
-            for (auto it = block->insts.begin(); it != block->insts.end();)
-            {
-                if (!instructionsToDelete.count(*it))
-                {
-                    ++it;
-                    continue;
-                }
-                delete *it;
-                it = block->insts.erase(it);
-            }
-        }
+        IRUtils::replaceAllSourceOperands(function, replacements, instructionsToDelete);
+        IRUtils::eraseInstructions(function, instructionsToDelete);
         Analysis::AM.invalidate(function);
     }
 }  // namespace ME

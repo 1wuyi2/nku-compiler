@@ -8,6 +8,7 @@
 #include <middleend/visitor/printer/module_printer.h>
 #include <middleend/module/ir_module.h>
 #include <middleend/pass/eliminate_unreachable.h>
+#include <middleend/pass/simple_mem2reg.h>
 #include <middleend/pass/unify_return.h>
 
 #include <backend/mir/m_module.h>
@@ -333,6 +334,9 @@ int main(int argc, char** argv)
              */
             ME::EliminateUnreachablePass eliminateUnreachablePass;
             eliminateUnreachablePass.runOnModule(m);
+
+            ME::SimpleMem2RegPass simpleMem2RegPass;
+            simpleMem2RegPass.runOnModule(m);
 
             // 下面这个 pass 可以作为参考，主要是示范如何通过cache获取分析pass的结果
             ME::UnifyReturnPass unifyReturnPass;

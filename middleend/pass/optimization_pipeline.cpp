@@ -2,6 +2,8 @@
 #include <middleend/pass/eliminate_unreachable.h>
 #include <middleend/pass/simple_mem2reg.h>
 #include <middleend/pass/unify_return.h>
+#include <middleend/pass/gvn.h>
+#include <middleend/pass/gcm.h>
 #include <middleend/pass/scalar_cse.h>
 #include <middleend/pass/dce.h>
 
@@ -12,12 +14,16 @@ namespace ME
         EliminateUnreachablePass eliminateUnreachable;
         Mem2RegPass              mem2Reg;
         UnifyReturnPass          unifyReturn;
+        GVNPass                  gvn;
+        GCMPass                  gcm;
         ScalarCSEPass            scalarCSE;
         DCEPass                  dce;
 
         eliminateUnreachable.runOnFunction(function);
         mem2Reg.runOnFunction(function);
         unifyReturn.runOnFunction(function);
+        gvn.runOnFunction(function);
+        gcm.runOnFunction(function);
         scalarCSE.runOnFunction(function);
         dce.runOnFunction(function);
     }

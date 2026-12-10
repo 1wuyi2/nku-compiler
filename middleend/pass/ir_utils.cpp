@@ -109,8 +109,7 @@ namespace ME::IRUtils
         forEachSourceOperand(inst, [&](Operand*& operand) { operand = resolveReplacement(operand, replacements); });
     }
 
-    void replaceAllSourceOperands(
-        Function& function, const ReplacementMap& replacements, const InstructionSet& ignored)
+    void replaceAllSourceOperands(Function& function, const ReplacementMap& replacements, const InstructionSet& ignored)
     {
         for (auto& [blockId, block] : function.blocks)
         {
@@ -131,8 +130,7 @@ namespace ME::IRUtils
                 Operand* result = getResultOperand(*inst);
                 if (!result || result->getType() != OperandType::REG) continue;
                 const size_t reg = result->getRegNum();
-                if (!definitions.emplace(reg, inst).second)
-                    ERROR("Register %zu has multiple definitions", reg);
+                if (!definitions.emplace(reg, inst).second) ERROR("Register %zu has multiple definitions", reg);
             }
         }
         return definitions;
@@ -152,6 +150,44 @@ namespace ME::IRUtils
             }
         }
         return useCounts;
+    }
+
+    InstructionBlockMap buildInstructionBlockMap(Function& function)
+    {
+        InstructionBlockMap locations;
+        for (auto& [blockId, block] : function.blocks)
+            for (Instruction* inst : block->insts)
+                if (!locations.emplace(inst, blockId).second) ERROR("Instruction occurs in multiple basic blocks");
+        return locations;
+    }
+
+    UseSiteMap buildUseSiteMap(Function& function)
+    {
+        UseSiteMap uses;
+        for (auto& [blockId, block] : function.blocks)
+        {
+            for (Instruction* inst : block->insts)
+            {
+                if (auto* phi = dynamic_cast<PhiInst*>(inst))
+                {
+                    for (const auto& [label, value] : phi->incomingVals)
+                    {
+                        if (!label || label->getType() != OperandType::LABEL)
+                            ERROR("Phi in block %zu has a non-label incoming edge", blockId);
+                        if (!value || value->getType() != OperandType::REG) continue;
+                        const size_t predecessor = static_cast<LabelOperand*>(label)->lnum;
+                        uses[value->getRegNum()].push_back({inst, predecessor, true, predecessor});
+                    }
+                    continue;
+                }
+
+                forEachSourceOperand(*inst, [&](Operand*& operand) {
+                    if (operand && operand->getType() == OperandType::REG)
+                        uses[operand->getRegNum()].push_back({inst, blockId, false, 0});
+                });
+            }
+        }
+        return uses;
     }
 
     bool eraseInstructions(Function& function, const InstructionSet& instructions)

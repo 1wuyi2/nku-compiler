@@ -2,6 +2,7 @@
 #include <middleend/pass/eliminate_unreachable.h>
 #include <middleend/pass/simple_mem2reg.h>
 #include <middleend/pass/sccp_transform.h>
+#include <middleend/pass/tco_transform.h>
 #include <middleend/pass/unify_return.h>
 #include <middleend/pass/gvn.h>
 #include <middleend/pass/gcm.h>
@@ -15,6 +16,7 @@ namespace ME
         EliminateUnreachablePass eliminateUnreachable;
         Mem2RegPass              mem2Reg;
         SCCPPass                 sccp;
+        TCOPass                  tco;
         UnifyReturnPass          unifyReturn;
         GVNPass                  gvn;
         GCMPass                  gcm;
@@ -24,6 +26,7 @@ namespace ME
         eliminateUnreachable.runOnFunction(function);
         mem2Reg.runOnFunction(function);
         sccp.runOnFunction(function);
+        tco.runOnFunction(function);
         unifyReturn.runOnFunction(function);
         gvn.runOnFunction(function);
         gcm.runOnFunction(function);

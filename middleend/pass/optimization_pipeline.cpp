@@ -8,6 +8,7 @@
 #include <middleend/pass/gcm.h>
 #include <middleend/pass/scalar_cse.h>
 #include <middleend/pass/dce.h>
+#include <middleend/pass/memory_cse.h>
 
 namespace ME
 {
@@ -37,5 +38,19 @@ namespace ME
     void O1OptimizationPipeline::runOnModule(Module& module)
     {
         for (Function* function : module.functions) runOnFunction(*function);
+
+        // All earlier function passes must finish before building module-wide
+        // effect summaries. A function-only invocation cannot infer callees.
+        MemoryCSEPass memoryCSE;
+        memoryCSE.runOnModule(module);
+
+        // Remove address/arithmetic computations made dead by replacements.
+        ScalarCSEPass scalarCSE;
+        DCEPass dce;
+        for (Function* function : module.functions)
+        {
+            scalarCSE.runOnFunction(*function);
+            dce.runOnFunction(*function);
+        }
     }
 }  // namespace ME
